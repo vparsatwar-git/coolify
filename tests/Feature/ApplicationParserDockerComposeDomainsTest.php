@@ -287,3 +287,73 @@ YAML;
 
     expect(json_decode($plainApplication->docker_compose_domains, true))->toBeNull();
 });
+
+test('applicationParser emits the noindex middleware only for the flagged compose service', function () {
+    $dockerCompose = <<<'YAML'
+services:
+  backend:
+    image: myapp/backend:latest
+  frontend:
+    image: myapp/frontend:latest
+YAML;
+
+    $application = Application::factory()->create([
+        'environment_id' => $this->environment->id,
+        'destination_id' => $this->destination->id,
+        'destination_type' => StandaloneDocker::class,
+        'build_pack' => 'dockercompose',
+        'docker_compose_raw' => $dockerCompose,
+        'fqdn' => null,
+        'docker_compose_domains' => json_encode([
+            'backend' => ['domain' => 'https://api.example.com'],
+            'frontend' => ['domain' => 'https://app.example.com'],
+        ]),
+    ]);
+
+    // Go through the write path rather than seeding the column, so this covers
+    // the flag surviving from the setter all the way to the emitted labels.
+    $application->setNoindexDomains(['https://api.example.com']);
+    $application->save();
+
+    $parsed = applicationParser($application->refresh());
+
+    $backendLabels = collect(data_get($parsed, 'services.backend.labels'));
+    $frontendLabels = collect(data_get($parsed, 'services.frontend.labels'));
+
+    expect($backendLabels->filter(fn ($label) => str_contains($label, 'X-Robots-Tag')))->not->toBeEmpty()
+        ->and($frontendLabels->filter(fn ($label) => str_contains($label, 'X-Robots-Tag')))->toBeEmpty();
+});
+
+test('applicationParser preserves noindex flags when it auto-generates a service domain', function () {
+    $dockerCompose = <<<'YAML'
+services:
+  backend:
+    image: myapp/backend:latest
+  frontend:
+    image: myapp/frontend:latest
+    environment:
+      - SERVICE_FQDN_FRONTEND=${FRONTEND_URL}
+YAML;
+
+    $application = Application::factory()->create([
+        'environment_id' => $this->environment->id,
+        'destination_id' => $this->destination->id,
+        'destination_type' => StandaloneDocker::class,
+        'build_pack' => 'dockercompose',
+        'docker_compose_raw' => $dockerCompose,
+        'fqdn' => null,
+        'docker_compose_domains' => json_encode([
+            'backend' => ['domain' => 'https://api.example.com'],
+        ]),
+    ]);
+
+    $application->setNoindexDomains(['https://api.example.com']);
+    $application->save();
+
+    // The parser generates and saves frontend's domain: the resulting domain set is
+    // a superset, so the backend flag must not be pruned along the way.
+    applicationParser($application);
+
+    expect($application->refresh()->noindexDomains()->all())
+        ->toBe(['https://api.example.com']);
+});

@@ -1112,6 +1112,21 @@ class ApplicationsController extends Controller
         return $this->create_application($request, 'dockerimage');
     }
 
+    /**
+     * Replaces the raw value `fill()` wrote with a normalized one.
+     *
+     * Must be called once `fqdn` and `docker_compose_domains` are set: a flag is
+     * only kept for a domain the application actually has.
+     */
+    private function applyNoindexDomains(Request $request, Application $application): void
+    {
+        if (! $request->has('noindex_domains')) {
+            return;
+        }
+
+        $application->setNoindexDomains($request->input('noindex_domains') ?? []);
+    }
+
     private function create_application(Request $request, $type)
     {
         $teamId = getTeamIdFromToken();
@@ -1389,6 +1404,7 @@ class ApplicationsController extends Controller
             $application->destination_id = $destination->id;
             $application->destination_type = $destination->getMorphClass();
             $application->environment_id = $environment->id;
+            $this->applyNoindexDomains($request, $application);
             $application->save();
             $this->applyApplicationSettings($application, $applicationSettings);
             if (isset($isStatic)) {
@@ -1640,6 +1656,7 @@ class ApplicationsController extends Controller
             $application->source_id = $githubApp->id;
             $application->repository_project_id = $repository_project_id;
 
+            $this->applyNoindexDomains($request, $application);
             $application->save();
             $this->applyApplicationSettings($application, $applicationSettings);
             $application->refresh();
@@ -1861,6 +1878,7 @@ class ApplicationsController extends Controller
             $application->destination_id = $destination->id;
             $application->destination_type = $destination->getMorphClass();
             $application->environment_id = $environment->id;
+            $this->applyNoindexDomains($request, $application);
             $application->save();
             $this->applyApplicationSettings($application, $applicationSettings);
             $application->refresh();
@@ -2009,6 +2027,7 @@ class ApplicationsController extends Controller
 
             $application->git_repository = 'coollabsio/coolify';
             $application->git_branch = 'main';
+            $this->applyNoindexDomains($request, $application);
             $application->save();
             $this->applyApplicationSettings($application, $applicationSettings);
             $application->refresh();
@@ -2140,6 +2159,7 @@ class ApplicationsController extends Controller
 
             $application->git_repository = 'coollabsio/coolify';
             $application->git_branch = 'main';
+            $this->applyNoindexDomains($request, $application);
             $application->save();
             $this->applyApplicationSettings($application, $applicationSettings);
             $application->refresh();
@@ -3006,7 +3026,8 @@ class ApplicationsController extends Controller
         data_forget($data, 'noindex_domains');
         $application->fill($data);
         if ($requestHasNoindexDomains) {
-            // Must run after fqdn is filled: flags are kept only for domains the app still has.
+            // Must run after fqdn and docker_compose_domains are filled: flags are
+            // kept only for domains the app still has.
             $application->setNoindexDomains($request->input('noindex_domains') ?? []);
         }
         if ($application->settings->is_container_label_readonly_enabled && ($requestHasDomains || $requestHasNoindexDomains) && $server->isProxyShouldRun()) {

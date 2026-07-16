@@ -744,6 +744,26 @@ class General extends Component
         return ValidationPatterns::applicationDomainList($this->application->fqdn);
     }
 
+    /**
+     * The saved domains of each Docker Compose service, keyed by sanitized service
+     * name to match how the view binds them.
+     *
+     * @return array<string, array<int, string>>
+     */
+    public function getConfiguredServiceDomainsProperty(): array
+    {
+        if ($this->application->build_pack !== 'dockercompose') {
+            return [];
+        }
+
+        return collect(json_decode($this->application->docker_compose_domains ?? '', true) ?: [])
+            ->mapWithKeys(fn ($service, $serviceName) => [
+                str($serviceName)->replace('-', '_')->replace('.', '_')->toString() => ValidationPatterns::applicationDomainList(data_get($service, 'domain')),
+            ])
+            ->filter(fn (array $domains) => $domains !== [])
+            ->all();
+    }
+
     public function updateNoindexDomains()
     {
         $this->authorize('update', $this->application);
@@ -752,7 +772,13 @@ class General extends Component
             $this->application->setNoindexDomains($this->noindexDomains);
             $this->application->save();
             $this->noindexDomains = $this->application->noindexDomains()->all();
-            $this->resetDefaultLabels();
+            if ($this->application->build_pack === 'dockercompose') {
+                // Compose routing labels are regenerated from the model by
+                // applicationParser at deploy time and never read custom_labels.
+                $this->dispatch('configurationChanged');
+            } else {
+                $this->resetDefaultLabels();
+            }
             $this->dispatch('success', 'Search engine indexing updated.');
         } catch (\Throwable $e) {
             return handleError($e, $this);

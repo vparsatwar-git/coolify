@@ -57,7 +57,23 @@ trait HasNoindexDomains
 
     private function currentDomains(): Collection
     {
-        return collect(ValidationPatterns::applicationDomainList($this->fqdn))
-            ->map(fn (string $domain) => ValidationPatterns::normalizeApplicationDomainUrl($domain));
+        return $this->currentDomainSources()
+            ->flatMap(fn (?string $domains) => ValidationPatterns::applicationDomainList($domains))
+            ->map(fn (string $domain) => ValidationPatterns::normalizeApplicationDomainUrl($domain))
+            ->unique()
+            ->values();
+    }
+
+    /**
+     * The raw, comma-separated domain strings this resource currently serves.
+     *
+     * Override to add sources beyond `fqdn` — an Application on the Docker Compose
+     * build pack keeps its domains per service instead.
+     *
+     * @return Collection<int, string|null>
+     */
+    protected function currentDomainSources(): Collection
+    {
+        return collect([$this->fqdn]);
     }
 }

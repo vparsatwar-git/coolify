@@ -252,6 +252,20 @@ class Application extends BaseModel
         ];
     }
 
+    /**
+     * On the Docker Compose build pack the domains live per service in
+     * `docker_compose_domains` instead of `fqdn`, which stays null.
+     */
+    protected function currentDomainSources(): Collection
+    {
+        return collect([$this->fqdn])->merge(
+            collect(json_decode($this->docker_compose_domains ?? '', true) ?: [])
+                ->map(fn ($service) => data_get($service, 'domain'))
+                ->filter(fn ($domain) => is_string($domain))
+                ->values()
+        );
+    }
+
     protected static function booted()
     {
         static::creating(function ($application) {
@@ -273,7 +287,6 @@ class Application extends BaseModel
                     $application->fqdn = null;
                 }
                 $payload['fqdn'] = $application->fqdn;
-                $application->syncNoindexDomains();
             }
             if ($application->isDirty('install_command')) {
                 $payload['install_command'] = str($application->install_command)->trim();
@@ -342,6 +355,12 @@ class Application extends BaseModel
                     $application->dockerfile_target_build = null;
                     $application->custom_healthcheck_found = false;
                 }
+            }
+
+            // Must run last: the buildpack cleanup above can null docker_compose_domains,
+            // and flags are only pruned correctly against the final domain set.
+            if ($application->isDirty('fqdn') || $application->isDirty('docker_compose_domains')) {
+                $application->syncNoindexDomains();
             }
         });
         static::created(function ($application) {
