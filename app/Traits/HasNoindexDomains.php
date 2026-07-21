@@ -1,0 +1,79 @@
+<?php
+
+namespace App\Traits;
+
+use App\Support\ValidationPatterns;
+use Illuminate\Support\Collection;
+
+/**
+ * Flags the subset of a resource's `fqdn` domains that must not be indexed.
+ *
+ * Domains are normalized on write and on compare, so a casing difference
+ * between the stored flag and the configured domain cannot silently drop it.
+ *
+ * @property array<int, string>|null $noindex_domains
+ */
+trait HasNoindexDomains
+{
+    public function noindexDomains(): Collection
+    {
+        return collect($this->noindex_domains ?? [])
+            ->filter(fn ($domain) => is_string($domain) && filled($domain))
+            ->map(fn (string $domain) => ValidationPatterns::normalizeApplicationDomainUrl($domain))
+            ->unique()
+            ->values();
+    }
+
+    public function isDomainNoindexed(string $domain): bool
+    {
+        return $this->noindexDomains()->contains(
+            ValidationPatterns::normalizeApplicationDomainUrl($domain)
+        );
+    }
+
+    public function setNoindexDomains(iterable $domains): void
+    {
+        $this->noindex_domains = collect($domains)
+            ->filter(fn ($domain) => is_string($domain) && filled($domain))
+            ->map(fn (string $domain) => ValidationPatterns::normalizeApplicationDomainUrl($domain))
+            ->intersect($this->currentDomains())
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Drops flags for domains the resource no longer has. Without this, re-adding
+     * a removed domain later would silently resurrect its old flag.
+     */
+    public function syncNoindexDomains(): void
+    {
+        if (blank($this->noindex_domains)) {
+            return;
+        }
+
+        $this->setNoindexDomains($this->noindex_domains);
+    }
+
+    private function currentDomains(): Collection
+    {
+        return $this->currentDomainSources()
+            ->flatMap(fn (?string $domains) => ValidationPatterns::applicationDomainList($domains))
+            ->map(fn (string $domain) => ValidationPatterns::normalizeApplicationDomainUrl($domain))
+            ->unique()
+            ->values();
+    }
+
+    /**
+     * The raw, comma-separated domain strings this resource currently serves.
+     *
+     * Override to add sources beyond `fqdn` — an Application on the Docker Compose
+     * build pack keeps its domains per service instead.
+     *
+     * @return Collection<int, string|null>
+     */
+    protected function currentDomainSources(): Collection
+    {
+        return collect([$this->fqdn]);
+    }
+}
