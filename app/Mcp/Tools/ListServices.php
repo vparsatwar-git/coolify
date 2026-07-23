@@ -4,6 +4,9 @@ namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\BuildsResponse;
 use App\Mcp\Concerns\ResolvesTeam;
+use App\Models\Environment;
+use App\Models\Project;
+use App\Models\Server;
 use App\Models\Service;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -14,7 +17,7 @@ class ListServices extends Tool
 {
     protected string $name = 'list_services';
 
-    protected string $description = 'List services (multi-container stacks) owned by the authenticated team. Returns summary (uuid, name, status). Use get_service for full details.';
+    protected string $description = 'List services (multi-container stacks) owned by the authenticated team. Filters: project_uuid, environment_uuid, server_uuid, status, name.';
 
     use BuildsResponse;
     use ResolvesTeam;
@@ -30,35 +33,122 @@ class ListServices extends Tool
             return $this->mcpError($request, 'Invalid token.');
         }
 
+        $projectUuid = $request->get('project_uuid');
+        if ($projectUuid !== null && (! is_string($projectUuid) || $projectUuid === '')) {
+            return $this->mcpError($request, 'project_uuid must be a non-empty string.');
+        }
+
+        $environmentUuid = $request->get('environment_uuid');
+        if ($environmentUuid !== null && (! is_string($environmentUuid) || $environmentUuid === '')) {
+            return $this->mcpError($request, 'environment_uuid must be a non-empty string.');
+        }
+
+        $serverUuid = $request->get('server_uuid');
+        if ($serverUuid !== null && (! is_string($serverUuid) || $serverUuid === '')) {
+            return $this->mcpError($request, 'server_uuid must be a non-empty string.');
+        }
+
+        $status = $request->get('status');
+        if ($status !== null && (! is_string($status) || trim($status) === '')) {
+            return $this->mcpError($request, 'status must be a non-empty string.');
+        }
+
+        $name = $request->get('name');
+        if ($name !== null && (! is_string($name) || trim($name) === '')) {
+            return $this->mcpError($request, 'name argument must be a non-empty string.');
+        }
+
         $args = $this->paginationArgs($request);
 
-        $query = Service::whereHas('environment.project', fn ($q) => $q->where('team_id', $teamId));
+        $query = Service::whereHas('environment.project', fn ($q) => $q->where('team_id', $teamId))
+            ->with(['environment.project:id,uuid,name,team_id'])
+            ->when(is_string($projectUuid), function ($query) use ($projectUuid, $teamId) {
+                $project = Project::where('team_id', $teamId)->where('uuid', $projectUuid)->first();
+                if (! $project) {
+                    $query->whereRaw('1 = 0');
 
-        $total = (clone $query)->count();
+                    return;
+                }
+                $query->whereHas('environment', fn ($q) => $q->where('project_id', $project->id));
+            })
+            ->when(is_string($environmentUuid), function ($query) use ($environmentUuid, $teamId) {
+                $env = Environment::ownedByCurrentTeamAPI($teamId)->where('uuid', $environmentUuid)->first();
+                if (! $env) {
+                    $query->whereRaw('1 = 0');
 
-        $summaries = $query
-            ->orderBy('name')
-            ->skip($args['offset'])
-            ->take($args['per_page'])
-            ->get()
+                    return;
+                }
+                $query->where('environment_id', $env->id);
+            })
+            ->when(is_string($serverUuid), function ($query) use ($serverUuid, $teamId) {
+                $server = Server::whereTeamId($teamId)->where('uuid', $serverUuid)->first();
+                if (! $server) {
+                    $query->whereRaw('1 = 0');
+
+                    return;
+                }
+                $query->where(function ($q) use ($server) {
+                    $q->where('server_id', $server->id)
+                        ->orWhereIn('destination_id', $server->standaloneDockers()->pluck('id')
+                            ->merge($server->swarmDockers()->pluck('id')));
+                });
+            })
+            ->when(is_string($name), fn ($query) => $query->whereRaw('LOWER(name) LIKE ?', ['%'.strtolower($name).'%']));
+
+        if (is_string($status)) {
+            $services = $query
+                ->with(['applications', 'databases'])
+                ->orderBy('name')
+                ->get()
+                ->filter(fn (Service $service) => str_contains(strtolower((string) $service->status), strtolower(trim($status))))
+                ->values();
+            $total = $services->count();
+            $services = $services->slice($args['offset'], $args['per_page']);
+        } else {
+            $total = (clone $query)->count();
+            $services = $query
+                ->orderBy('name')
+                ->skip($args['offset'])
+                ->take($args['per_page'])
+                ->get();
+        }
+
+        $summaries = $services
             ->map(fn ($svc) => [
                 'uuid' => $svc->uuid,
                 'name' => $svc->name,
                 'status' => $svc->status ?? null,
+                'project_uuid' => $svc->environment?->project?->uuid,
+                'project_name' => $svc->environment?->project?->name,
+                'environment_name' => $svc->environment?->name,
+                'environment_uuid' => $svc->environment?->uuid,
             ])
             ->values()
             ->all();
 
+        $extra = array_filter([
+            'project_uuid' => $projectUuid,
+            'environment_uuid' => $environmentUuid,
+            'server_uuid' => $serverUuid,
+            'status' => $status,
+            'name' => $name,
+        ], fn ($v) => $v !== null);
+
         return $this->mcpSuccess($request, $this->respond(
             $summaries,
             [],
-            $this->paginationMeta('list_services', $args, $total),
+            $this->paginationMeta('list_services', $args, $total, $extra),
         ));
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
+            'project_uuid' => $schema->string()->description('Optional project UUID filter.'),
+            'environment_uuid' => $schema->string()->description('Optional environment UUID filter.'),
+            'server_uuid' => $schema->string()->description('Optional server UUID filter.'),
+            'status' => $schema->string()->description('Optional status substring filter.'),
+            'name' => $schema->string()->description('Optional name substring filter.'),
             'page' => $schema->integer()->description('Page number (default 1).'),
             'per_page' => $schema->integer()->description('Items per page (default 50, max 100).'),
         ];
