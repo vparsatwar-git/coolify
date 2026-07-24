@@ -347,10 +347,10 @@ class Select extends Component
 
     public function setType(string $type)
     {
+        $type = str($type)->trim()->value();
         if (! str($type)->startsWith('one-click-service-')) {
             $type = str($type)->lower()->slug()->value();
         }
-
         if ($this->loading) {
             return;
         }
