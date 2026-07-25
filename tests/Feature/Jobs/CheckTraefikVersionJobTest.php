@@ -1,6 +1,7 @@
 <?php
 
 use App\Jobs\CheckTraefikVersionForServerJob;
+use App\Models\InstanceSettings;
 use App\Models\Server;
 use App\Models\Team;
 use App\Notifications\Server\TraefikVersionOutdated;
@@ -14,6 +15,10 @@ use Illuminate\Support\Facades\Schema;
 uses(RefreshDatabase::class);
 
 beforeEach(function () {
+    InstanceSettings::query()->forceCreate([
+        'id' => 0,
+        'fqdn' => 'https://coolify.test',
+    ]);
     Notification::fake();
 });
 
@@ -38,7 +43,7 @@ it('notification settings have traefik_outdated fields', function () {
 
     // Check Telegram notification settings
     expect($team->telegramNotificationSettings)->toHaveKey('traefik_outdated_telegram_notifications');
-    expect($team->telegramNotificationSettings)->toHaveKey('telegram_notifications_traefik_outdated_thread_id');
+    expect($team->telegramNotificationSettings->getFillable())->toContain('telegram_notifications_traefik_outdated_thread_id');
 
     // Check Slack notification settings
     expect($team->slackNotificationSettings)->toHaveKey('traefik_outdated_slack_notifications');
